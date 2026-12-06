@@ -11,6 +11,8 @@
 
 // AXObserverRef
 @property id observer;
+@property NSMutableSet<NSString *> *registeredNotifications;
+@property BOOL tornDown;
 
 @end
 
@@ -44,6 +46,8 @@ static void PHAXObserverCallback(__unused AXObserverRef observer,
         }
 
         self.observer = CFBridgingRelease(observer);
+        self.registeredNotifications = [NSMutableSet set];
+        self.tornDown = NO;
         [self setup];
     }
 
@@ -53,8 +57,16 @@ static void PHAXObserverCallback(__unused AXObserverRef observer,
 #pragma mark - Deallocing
 
 - (void)dealloc {
-    for (NSString *notification in [PHAXObserver notifications]) {
+    self.tornDown = YES;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self];
+
+    for (NSString *notification in self.registeredNotifications) {
         [self removeNotification:notification];
+    }
+    if (self.observer) {
+        CFRunLoopRemoveSource(CFRunLoopGetMain(),
+                              AXObserverGetRunLoopSource((__bridge AXObserverRef)self.observer),
+                              kCFRunLoopDefaultMode);
     }
 }
 
@@ -81,14 +93,17 @@ static void PHAXObserverCallback(__unused AXObserverRef observer,
 
 #pragma mark - Observing
 
-- (void)addNotification:(NSString *)notification {
+- (AXError)addNotification:(NSString *)notification {
     AXError error = AXObserverAddNotification((__bridge AXObserverRef)self.observer,
                                               (__bridge AXUIElementRef)self.element,
                                               (__bridge CFStringRef)notification,
                                               NULL);
-    if (error != kAXErrorSuccess) {
+    if (error == kAXErrorSuccess || error == kAXErrorNotificationAlreadyRegistered) {
+        [self.registeredNotifications addObject:notification];
+    } else {
         NSLog(@"Info: Could not add notification “%@” for element %@. (%d)", notification, self.element, error);
     }
+    return error;
 }
 
 - (void)removeNotification:(NSString *)notification {
@@ -102,14 +117,25 @@ static void PHAXObserverCallback(__unused AXObserverRef observer,
 
 #pragma mark - Setting up
 
+- (void)registerNotifications {
+    if (self.tornDown) {
+        return;
+    }
+    for (NSString *notification in [PHAXObserver notifications]) {
+        AXError error = [self addNotification:notification];
+        // Bail early if this app is unresponsive/timed out instead of blocking on all remaining notifications
+        if (error == kAXErrorCannotComplete || error == kAXErrorAPIDisabled || error == kAXErrorInvalidUIElement) {
+            break;
+        }
+    }
+}
+
 - (void)setup {
     CFRunLoopAddSource(CFRunLoopGetCurrent(),
                        AXObserverGetRunLoopSource((__bridge AXObserverRef)self.observer),
                        kCFRunLoopDefaultMode);
 
-    for (NSString *notification in [PHAXObserver notifications]) {
-        [self performSelector:@selector(addNotification:) withObject:notification afterDelay:1];
-    }
+    [self performSelector:@selector(registerNotifications) withObject:nil afterDelay:0.25];
 }
 
 @end

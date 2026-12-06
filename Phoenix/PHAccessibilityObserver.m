@@ -23,7 +23,7 @@ static NSString *const NSWorkspaceRunningApplicationsKeyPath = @"runningApplicat
     if (self = [super init]) {
         self.observers = [NSMutableDictionary dictionary];
 
-        // Initialise observers for currently running applications
+        // Initialise observers for currently running GUI applications only
         [self observeApps:[NSWorkspace sharedWorkspace].runningApplications];
 
         // Observe changes in running applications
@@ -31,6 +31,12 @@ static NSString *const NSWorkspaceRunningApplicationsKeyPath = @"runningApplicat
                                         forKeyPath:NSWorkspaceRunningApplicationsKeyPath
                                            options:NSKeyValueObservingOptionNew | NSKeyValueObservingOptionOld
                                            context:NULL];
+
+        // Fallback: lazily observe apps that later become Regular or activate
+        [[[NSWorkspace sharedWorkspace] notificationCenter] addObserver:self
+                                                               selector:@selector(appDidActivate:)
+                                                                   name:NSWorkspaceDidActivateApplicationNotification
+                                                                 object:nil];
     }
 
     return self;
@@ -44,13 +50,46 @@ static NSString *const NSWorkspaceRunningApplicationsKeyPath = @"runningApplicat
 
 - (void)dealloc {
     [[NSWorkspace sharedWorkspace] removeObserver:self forKeyPath:NSWorkspaceRunningApplicationsKeyPath];
+    [[[NSWorkspace sharedWorkspace] notificationCenter] removeObserver:self];
 }
 
 #pragma mark - Observing
 
+- (BOOL)shouldObserveApp:(NSRunningApplication *)app {
+    if (!app || app.terminated || app.processIdentifier <= 0) {
+        return NO;
+    }
+    if (app.processIdentifier == getpid()) {
+        return NO;
+    }
+    // Skip background daemons (Prohibited) and menu-bar agents (Accessory) that freeze AX IPC
+    return app.activationPolicy == NSApplicationActivationPolicyRegular;
+}
+
+- (void)observeApp:(NSRunningApplication *)app {
+    if (![self shouldObserveApp:app]) {
+        return;
+    }
+    NSNumber *pidKey = @(app.processIdentifier);
+    if (self.observers[pidKey]) {
+        return;
+    }
+    PHAXObserver *observer = [[PHAXObserver alloc] initWithApp:app];
+    if (observer) {
+        self.observers[pidKey] = observer;
+    }
+}
+
 - (void)observeApps:(NSArray<NSRunningApplication *> *)apps {
     for (NSRunningApplication *app in apps) {
-        self.observers[@(app.processIdentifier)] = [[PHAXObserver alloc] initWithApp:app];
+        [self observeApp:app];
+    }
+}
+
+- (void)appDidActivate:(NSNotification *)notification {
+    NSRunningApplication *app = notification.userInfo[NSWorkspaceApplicationKey];
+    if (app) {
+        [self observeApp:app];
     }
 }
 
