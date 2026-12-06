@@ -8,6 +8,7 @@
 
 @property(copy) NSString *path;
 @property NSMutableDictionary<NSString *, id> *storage;
+@property dispatch_queue_t persistQueue;
 @property(getter=isPersisting) BOOL persisting;
 
 @end
@@ -26,6 +27,7 @@ static NSString *const PHStoragePath = @"~/Library/Application Support/Phoenix/s
     if (self = [super init]) {
         self.path = PHStoragePath.stringByExpandingTildeInPath;
         self.storage = [NSMutableDictionary dictionary];
+        self.persistQueue = dispatch_queue_create("org.khirviko.Phoenix.storage", DISPATCH_QUEUE_SERIAL);
         [self load];
     }
 
@@ -78,7 +80,7 @@ static NSString *const PHStoragePath = @"~/Library/Application Support/Phoenix/s
     return YES;
 }
 
-- (void)persist {
+- (void)persistSnapshot:(NSDictionary<NSString *, id> *)snapshot {
     self.persisting = YES;
 
     if (![self ensureStorageDirectory]) {
@@ -90,7 +92,7 @@ static NSString *const PHStoragePath = @"~/Library/Application Support/Phoenix/s
     NSOutputStream *stream = [NSOutputStream outputStreamToFileAtPath:self.path append:NO];
 
     [stream open];
-    [NSJSONSerialization writeJSONObject:self.storage toStream:stream options:NSJSONWritingPrettyPrinted error:&error];
+    [NSJSONSerialization writeJSONObject:snapshot toStream:stream options:NSJSONWritingPrettyPrinted error:&error];
     [stream close];
 
     if (error) {
@@ -99,6 +101,13 @@ static NSString *const PHStoragePath = @"~/Library/Application Support/Phoenix/s
 
     self.persisting = NO;
     [[NSNotificationCenter defaultCenter] postNotificationName:PHStorageDidPersistNotification object:nil];
+}
+
+- (void)schedulePersist {
+    NSDictionary<NSString *, id> *snapshot = [self.storage copy];
+    dispatch_async(self.persistQueue, ^{
+        [self persistSnapshot:snapshot];
+    });
 }
 
 #pragma mark - Storing
@@ -110,7 +119,7 @@ static NSString *const PHStoragePath = @"~/Library/Application Support/Phoenix/s
     }
 
     self.storage[key] = object;
-    [self performSelectorInBackground:@selector(persist) withObject:nil];
+    [self schedulePersist];
 }
 
 - (id)objectForKey:(NSString *)key {
@@ -119,7 +128,7 @@ static NSString *const PHStoragePath = @"~/Library/Application Support/Phoenix/s
 
 - (void)removeObjectForKey:(NSString *)key {
     [self.storage removeObjectForKey:key];
-    [self performSelectorInBackground:@selector(persist) withObject:nil];
+    [self schedulePersist];
 }
 
 @end
