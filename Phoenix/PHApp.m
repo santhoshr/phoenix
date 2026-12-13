@@ -226,7 +226,14 @@ static NSString *const PHAppForceOptionKey = @"force";
         return error == noErr;
     }
 
+    if (@available(macOS 14.0, *)) {
+        return [self.app activateWithOptions:0];
+    }
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
     return [self.app activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+#pragma clang diagnostic pop
 }
 
 - (BOOL)show {

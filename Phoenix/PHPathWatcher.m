@@ -72,7 +72,7 @@ static void PHFSEventStreamCallback(__unused ConstFSEventStreamRef stream,
                                       1.0,
                                       kFSEventStreamCreateFlagWatchRoot | kFSEventStreamCreateFlagFileEvents);
 
-    FSEventStreamScheduleWithRunLoop(self.stream, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
+    FSEventStreamSetDispatchQueue(self.stream, dispatch_get_main_queue());
     BOOL started = FSEventStreamStart(self.stream);
 
     if (!started) {

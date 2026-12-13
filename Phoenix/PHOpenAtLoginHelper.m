@@ -23,7 +23,18 @@ static NSString* const PHLauncherBundleIdentifier = @"org.khirviko.Phoenix.Launc
 }
 
 + (void)setOpensAtLogin:(BOOL)opensAtLogin {
-    BOOL didSet = SMLoginItemSetEnabled((__bridge CFStringRef)PHLauncherBundleIdentifier, opensAtLogin);
+    BOOL didSet = NO;
+
+    if (@available(macOS 13.0, *)) {
+        SMAppService* service = [SMAppService loginItemServiceWithIdentifier:PHLauncherBundleIdentifier];
+        NSError* error = nil;
+        didSet = opensAtLogin ? [service registerAndReturnError:&error] : [service unregisterAndReturnError:&error];
+    } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        didSet = SMLoginItemSetEnabled((__bridge CFStringRef)PHLauncherBundleIdentifier, opensAtLogin);
+#pragma clang diagnostic pop
+    }
 
     if (didSet) {
         [[NSUserDefaults standardUserDefaults] setBool:opensAtLogin forKey:PHUserDefaultsOpenAtLoginKey];
