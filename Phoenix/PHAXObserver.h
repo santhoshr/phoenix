@@ -14,4 +14,14 @@ static NSString *const PHAXObserverWindowKey = @"PHAXObserverWindow";
 
 - (instancetype)initWithApp:(NSRunningApplication *)app;
 
+#pragma mark - Registration repair
+
+// YES once every notification in +notifications is registered.
+- (BOOL)isFullyRegistered;
+
+// Restarts the registration chain when a previous chain gave up early.
+// Called when the app activates, so a busy-at-launch app heals as soon as
+// the user reaches it instead of staying event-dead until relaunch.
+- (void)retryRegistration;
+
 @end

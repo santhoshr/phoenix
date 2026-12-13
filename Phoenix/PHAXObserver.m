@@ -11,8 +11,16 @@
 
 // AXObserverRef
 @property id observer;
+@property NSMutableSet<NSString *> *registeredNotifications;
+@property BOOL tornDown;
+@property BOOL registrationScheduled;
 
 @end
+
+// Retry backoff for notification registration: a busy-at-launch app answers
+// a later pass instead of going event-dead forever (bail) or stalling startup
+// (block). Total coverage ~15s; appDidActivate restarts an ended chain.
+static const NSTimeInterval kRegistrationDelays[] = { 0.25, 1.0, 2.0, 4.0, 8.0 };
 
 @implementation PHAXObserver
 
@@ -44,6 +52,8 @@ static void PHAXObserverCallback(__unused AXObserverRef observer,
         }
 
         self.observer = CFBridgingRelease(observer);
+        self.registeredNotifications = [NSMutableSet set];
+        self.tornDown = NO;
         [self setup];
     }
 
@@ -53,8 +63,16 @@ static void PHAXObserverCallback(__unused AXObserverRef observer,
 #pragma mark - Deallocing
 
 - (void)dealloc {
-    for (NSString *notification in [PHAXObserver notifications]) {
+    self.tornDown = YES;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self];
+
+    for (NSString *notification in self.registeredNotifications) {
         [self removeNotification:notification];
+    }
+    if (self.observer) {
+        CFRunLoopRemoveSource(CFRunLoopGetMain(),
+                              AXObserverGetRunLoopSource((__bridge AXObserverRef)self.observer),
+                              kCFRunLoopDefaultMode);
     }
 }
 
@@ -81,14 +99,17 @@ static void PHAXObserverCallback(__unused AXObserverRef observer,
 
 #pragma mark - Observing
 
-- (void)addNotification:(NSString *)notification {
+- (AXError)addNotification:(NSString *)notification {
     AXError error = AXObserverAddNotification((__bridge AXObserverRef)self.observer,
                                               (__bridge AXUIElementRef)self.element,
                                               (__bridge CFStringRef)notification,
                                               NULL);
-    if (error != kAXErrorSuccess) {
+    if (error == kAXErrorSuccess || error == kAXErrorNotificationAlreadyRegistered) {
+        [self.registeredNotifications addObject:notification];
+    } else {
         NSLog(@"Info: Could not add notification “%@” for element %@. (%d)", notification, self.element, error);
     }
+    return error;
 }
 
 - (void)removeNotification:(NSString *)notification {
@@ -102,14 +123,69 @@ static void PHAXObserverCallback(__unused AXObserverRef observer,
 
 #pragma mark - Setting up
 
+- (BOOL)isFullyRegistered {
+    return self.registeredNotifications.count >= [[PHAXObserver notifications] count];
+}
+
+- (void)registerNotificationsAttempt:(NSNumber *)attemptNumber {
+    self.registrationScheduled = NO;
+    if (self.tornDown) {
+        return;
+    }
+    NSInteger attempt = [attemptNumber integerValue];
+    NSUInteger before = self.registeredNotifications.count;
+    BOOL sawRetryable = NO;
+    for (NSString *notification in [PHAXObserver notifications]) {
+        if ([self.registeredNotifications containsObject:notification]) {
+            continue;
+        }
+        AXError error = [self addNotification:notification];
+        if (error == kAXErrorCannotComplete) {
+            // App is busy right now (launching, syncing); another pass later
+            // will likely succeed instead of leaving it event-dead forever.
+            sawRetryable = YES;
+        }
+    }
+    if ([self isFullyRegistered]) {
+        if (attempt > 0) {
+            NSLog(@"Info: Registered all notifications after %ld attempts.", (long)(attempt + 1));
+        }
+        return;
+    }
+    BOOL madeProgress = self.registeredNotifications.count > before;
+    NSUInteger maxAttempts = sizeof(kRegistrationDelays) / sizeof(kRegistrationDelays[0]);
+    if ((NSUInteger)attempt + 1 < maxAttempts && (sawRetryable || madeProgress)) {
+        self.registrationScheduled = YES;
+        [self performSelector:@selector(registerNotificationsAttempt:)
+                   withObject:@(attempt + 1)
+                   afterDelay:kRegistrationDelays[attempt + 1]];
+    } else {
+        NSLog(@"Info: Giving up notification registration after %ld attempts (%lu of %lu registered).",
+              (long)(attempt + 1),
+              (unsigned long)self.registeredNotifications.count,
+              (unsigned long)[[PHAXObserver notifications] count]);
+    }
+}
+
+- (void)retryRegistration {
+    if (self.tornDown || self.registrationScheduled || [self isFullyRegistered]) {
+        return;
+    }
+    self.registrationScheduled = YES;
+    [self performSelector:@selector(registerNotificationsAttempt:)
+               withObject:@(0)
+               afterDelay:kRegistrationDelays[0]];
+}
+
 - (void)setup {
     CFRunLoopAddSource(CFRunLoopGetCurrent(),
                        AXObserverGetRunLoopSource((__bridge AXObserverRef)self.observer),
                        kCFRunLoopDefaultMode);
 
-    for (NSString *notification in [PHAXObserver notifications]) {
-        [self performSelector:@selector(addNotification:) withObject:notification afterDelay:1];
-    }
+    self.registrationScheduled = YES;
+    [self performSelector:@selector(registerNotificationsAttempt:)
+               withObject:@(0)
+               afterDelay:kRegistrationDelays[0]];
 }
 
 @end
