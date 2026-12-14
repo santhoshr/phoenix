@@ -100,18 +100,20 @@ static NSString *const PHAppForceOptionKey = @"force";
 
     [sharedWorkspace openApplicationAtURL:appUrl
                             configuration:configuration
-                        completionHandler:^(__unused NSRunningApplication *app, NSError *error) {
-                            if (error) {
-                                NSLog(@"Error: Could not launch app “%@”. (%@)", appName, error);
-                                if (!callback.isUndefined) {
-                                    [callback callWithArguments:@[]];
+                        completionHandler:^(NSRunningApplication *app, NSError *error) {
+                            dispatch_async(dispatch_get_main_queue(), ^{
+                                if (error) {
+                                    NSLog(@"Error: Could not launch app “%@”. (%@)", appName, error);
+                                    if (!callback.isUndefined) {
+                                        [callback callWithArguments:@[]];
+                                    }
+                                    return;
                                 }
-                                return;
-                            }
 
-                            if (!callback.isUndefined) {
-                                [callback callWithArguments:@[[[self alloc] initWithApp:app]]];
-                            }
+                                if (!callback.isUndefined) {
+                                    [callback callWithArguments:@[[[self alloc] initWithApp:app]]];
+                                }
+                            });
                         }];
 }
 
